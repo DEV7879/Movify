@@ -1,0 +1,16 @@
+{% extends 'base.html' %}
+{% from '_movie_card.html' import movie_card %}
+{% block title %}My Library · Movify{% endblock %}
+{% block content %}
+<div class="page-heading"><h1>My Library</h1></div>
+<nav class="tabs" aria-label="Library categories">
+  {% for key, label in [('watchlist', 'Watchlist'), ('watched', 'Watched'), ('rated', 'Rated'), ('dismissed','Dismissed')] %}
+    <a href="{{ url_for('library', tab=key) }}"{% if key == tab %} aria-current="page"{% endif %}>{{ label }}</a>
+  {% endfor %}
+</nav>
+{% if entries %}
+  <div class="movie-grid">{% for movie, entry in entries %}{{ movie_card(movie, entry=entry) }}{% endfor %}</div>
+{% else %}
+  <div class="empty"><p>{% if tab == 'watchlist' %}Your watchlist is empty. Save a movie to find it here later.{% elif tab == 'watched' %}Movies you mark as watched will appear here.{% elif tab == 'dismissed' %}Movies you dismiss will appear here.{% else %}Movies you rate will appear here.{% endif %}</p><a class="button subtle" href="{{ url_for('discover') }}">Discover movies</a></div>
+{% endif %}
+{% endblock %}

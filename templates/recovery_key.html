@@ -1,0 +1,7 @@
+﻿{% extends 'base.html' %}
+{% block content %}<section class="form-panel"><h1>Recovery key</h1>
+{% if error %}<p role="alert">{{ error }}</p>{% endif %}
+{% if key %}<p>Save this single-use key somewhere private.</p><code class="recovery-code">{{ key }}</code>
+{% else %}<p>Generate a single-use key to recover your account without email. Generating a key replaces your previous one.</p>
+<form method="post" class="stack"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><label>Current password<input name="password" type="password" autocomplete="current-password" required></label><button class="button primary">Generate recovery key</button></form>{% endif %}
+</section>{% endblock %}

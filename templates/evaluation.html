@@ -1,0 +1,7 @@
+{% extends 'base.html' %}
+{% block content %}<h1>Model evaluation</h1><p>This project report shows how well Movify predicted ratings and recommended movies in an offline test.</p><p>{{ report.model }} · version <code>{{ report.version }}</code></p>
+<p>{{ report.split }} The model ranks all {{ report['items'] }} linked audience-rated movies after excluding training titles.</p>
+<table><caption>Offline holdout results at K = 10</caption><thead><tr><th>Metric</th><th>Result</th></tr></thead><tbody>
+{% for name,value in report.metrics.items() %}<tr><td>{{ 'Coverage of audience-rated titles' if name=='coverage' else name }}</td><td>{{ '%.4f'|format(value) }}</td></tr>{% endfor %}
+<tr><td>Coverage of the full catalog</td><td>{{ '%.4f'|format(report.metrics.coverage * report['items'] / total) }}</td></tr>
+</tbody></table><p>{{ report.users }} users · {{ report.train }} training ratings · {{ report.test }} held-out ratings. The serving models are refitted on all linked ratings after evaluation.</p><p>Rating errors are in stars. Intra-list diversity is mean pairwise cosine distance between the recommended movies’ text embeddings.</p>{% endblock %}

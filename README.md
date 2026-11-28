@@ -1,169 +1,148 @@
-# Movify - Movie Recommendation System
-## Submission for Finals Project '24
+# Movify
 
+Movify is a Flask movie recommendation app. The November 28, 2026 release contains 14,717 titles. Users can search the catalog, save a watchlist, rate movies from 1 to 10, and compare seven recommendation algorithms. Saving a rating automatically adds the movie to Watched.
 
-<p align="center">
-  <img src="https://github.com/user-attachments/assets/ada6c7dc-29ad-4ffa-94cd-9b786c8c462a" alt="Movify image" width="50%" />
-</p>
+## Run locally
 
-## Overview
-Movify is a movie recommendation system that offers generalized recommendations to every user based on movie popularity, genre, and year. 
-The model also gives personalized recommendations based on the user's choice of genre and cast.
-Finally, the system suggests similar movies have a higher probability of being liked based on the movie selected by the user. 
+From this directory on Windows with Python 3.11 or newer:
 
-## Features
-1. Sign-up and Sign-in functionality. ✔️
+```powershell
+py -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+.venv\Scripts\python.exe app.py
+```
 
-2. Forgot password (resetting password) functionality. ✔️
+Open [Movify on localhost](http://127.0.0.1:5000). The bundled catalog and trained models work offline. Posters, trailers, and streaming offers use external services.
 
-3. OTP validation. ✔️
+## Publish to your existing GitHub repository
 
-   `The user receives a mail containing OTP for validation before resetting the password.`
+If this folder already has the correct Git remote, review and commit your changes there. Otherwise use the separate-clone workflow below. Start from the project's existing GitHub repository so the update shares its commit history. In PowerShell, from the updated Movify folder:
 
-4. Restrictions and validations on the sign-up page, sign-in page, forgot password functionality, OTP validation page, and reset password page. ✔️
-   
-5. The User’s credentials are stored in the database. ✔️
-  
-6. Completely responsive front end. ✔️
+```powershell
+$source = (Get-Location).Path
+git clone <YOUR-EXISTING-GITHUB-REPOSITORY-URL> ../movify-release
+Set-Location ../movify-release
+git switch -c movify-deployment
+$files = @('.gitignore','README.md','requirements.txt','Procfile','app.py','auth.py','db.py','discovery.py','movie_media.py','web_filters.py','utilityFunctions.py','refresh_catalog.py','train_models.py')
+foreach ($file in $files) { Copy-Item -LiteralPath (Join-Path $source $file) -Destination . -Force }
+foreach ($dir in @('templates','static','tests','model/data','licenses')) {
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+}
+Copy-Item "$source/templates/*.html" templates/ -Force
+foreach ($dir in @('css','js','images')) {
+    New-Item -ItemType Directory -Force -Path "static/$dir" | Out-Null
+    Copy-Item "$source/static/$dir/*" "static/$dir/" -Force
+}
+Copy-Item "$source/tests/*.py" tests/ -Force
+foreach ($file in @('movies.sqlite','catalog-extra.json.gz','discovery-model.npz','evaluation.json','experiments.jsonl','recommendation-vectors.npz')) {
+    Copy-Item -LiteralPath (Join-Path $source "model/data/$file") -Destination model/data/ -Force
+}
+Copy-Item -LiteralPath "$source/licenses/MovieLens-README.txt" -Destination licenses/ -Force
+git status --short
+git ls-files -ci --exclude-standard
+```
 
-7. A total of 4 types of recommendations:
-  * Recommended movies based on the user's chosen genres and casts. ✔️
-  * Most popular movies based on different genres. ✔️
-  * Most popular movies based on different years. ✔️
-  * Recommended movies similar to the user's selected movie. ✔️
-  
-8. Movie details and trailer linked for each movie. ✔️
+The copy list above packages the bundled release. For a later refresh, also copy the active pointer and its matching version directory together. If the clone already contains the retired second requirements file, remove it with `git rm --ignore-unmatch requirements-model.txt`. Inspect the ignored-but-tracked list from the last command. Use `git rm --cached -- <path>` for each previously tracked private file and `git rm -r --cached -- <directory>` for a tracked local environment. These commands preserve the local copies. Rotate credentials exposed in earlier commits; ignore rules only affect future additions.
 
-9. Watch a movie option. ✔️
+```powershell
+git add -A
+git diff --cached --stat
+git commit -m "Prepare Movify for deployment"
+git push -u origin movify-deployment
+```
 
-10. Option to like or dislike a movie. ✔️
+On GitHub, open a pull request into your repository's default branch, review the changed files, and merge it. GitHub stores the source. Render runs the Flask service.
 
-11. Client-side session tracking. ✔️
+## Deploy on Render
 
-12. Continuous deployment. ✔️
+1. In Render, select **New > Web Service**, connect GitHub, and grant access to the existing Movify repository. Select the branch containing the merged update.
+2. Use the settings below. Keep **Root Directory** empty if `app.py` is at the repo root. If Movify lives in a subfolder, select that folder.
+3. To retain accounts, ratings and watch history across restarts and deploys, select a paid web service and attach a persistent disk at `/var/data`. A free web service can demonstrate the app with temporary account data.
+4. Add the environment variables below, then select **Deploy Web Service**. Keep a stable secret value across deploys. The optional SMTP and TMDB variables are described later in this README.
+5. Open the generated HTTPS URL. Check `/discover` and `/evaluation`, then create an account, save a movie and confirm it remains in the library after a redeploy. Subsequent pushes to the linked branch deploy automatically when auto-deploy is enabled.
 
+| Setting | Value |
+|---|---|
+| Runtime | Python 3 |
+| Build command | `pip install -r requirements.txt` |
+| Start command | `gunicorn --workers 1 --threads 4 --bind 0.0.0.0:$PORT app:app` |
+| Health check path | `/` |
+| `MOVIFY_HTTPS` | `1` |
+| `MOVIFY_SECRET_KEY` | A generated secret saved in Render's environment settings |
+| `MOVIFY_DATABASE` | `/var/data/movify.sqlite` with the disk mounted. For a temporary demo, leave this variable unset. |
 
-## Interfaces
+To generate a secret locally, run `python -c "import secrets; print(secrets.token_urlsafe(48))"` and paste the output into Render. The bundled models load at startup, so the build command only installs dependencies. [Render Flask guide](https://render.com/docs/deploy-flask) | [Persistent disks](https://render.com/docs/disks) | [GitHub integration](https://render.com/docs/git-provider)
 
-### Landing Page
-* Seamless landing page with `Sign-in` and `Sign-up` (Get Started) button.
+## Accounts and recovery
 
-![home page](https://github.com/user-attachments/assets/092ecc54-f128-4c0e-8eaf-e99aaaa0a763)
+New accounts receive a single-use recovery key on the first preferences screen. Save it privately. On **Forgot your password?**, enter your email, key, and new password. Resetting a password invalidates existing sessions. Signed-in users can replace their key under **For You → Edit preferences → Manage recovery key**.
 
-### Sign-up Page
+For an existing user who has lost access and never received a key, the project administrator can verify their identity, then issue a replacement locally:
 
-![sign-up page](https://github.com/user-attachments/assets/edc77e99-9ad0-4b07-9b33-340eb50187d6)
+```powershell
+.venv\Scripts\python.exe -m flask --app app auth issue-recovery-key user@example.org
+```
 
-### Sign-in Page
+Email OTP recovery is also available when `MOVIFY_SMTP_HOST` and `MOVIFY_MAIL_FROM` are configured. Additional mail settings are `MOVIFY_SMTP_USER`, `MOVIFY_SMTP_PASSWORD`, `MOVIFY_SMTP_PORT` and `MOVIFY_SMTP_SSL`. The default is implicit TLS on 465. Set SSL to 0 for STARTTLS on 587.
 
-![5 - sign-in](https://github.com/user-attachments/assets/e9b1a475-3cb4-4fb9-aa69-09f48da8785e)
+The private application database defaults to `instance/movify.sqlite`. `MOVIFY_DATABASE` overrides its path. A hosted instance needs a persistent writable volume, HTTPS, `MOVIFY_HTTPS=1`, and a random `MOVIFY_SECRET_KEY`. For legacy accounts, run `flask --app app import-legacy-users PATH-TO-OLD-USERS.sqlite` inside the virtual environment. Keep all private databases outside submissions.
 
-### OTP Validation Page
+## Discovery and recommendations
 
-![11 - otp validation](https://github.com/user-attachments/assets/4c737298-0c95-4e3c-bea4-428bd801075c)
+**Discover** supports partial or misspelled titles, cast and director search, genre inclusion/exclusion, year, decade, language, country, TMDB and IMDb thresholds, TMDB vote count, runtime, and sorting. Click a person on a movie page for their filmography. Movie detail and watch pages use `MOVIFY_TMDB_TOKEN` for optional regional TMDB certification, trailer, and JustWatch provider enrichment. The initial region is India. When the API is unavailable the watch page links to TMDB. Some records have incomplete metadata.
 
-### Reset password Page
+**For You** lets you choose how to find movies, how many to show, and how much variety you want. You can describe the movie you want in a short prompt. The API also accepts up to five seed titles. It excludes watched, rated, dismissed, and seed movies. Dismissed titles also penalize semantically similar movies. The novelty control favors less-voted titles and penalizes similarity between successive picks. Match percentages are bounded ranking scores, not estimated probabilities.
 
-![14 - reset](https://github.com/user-attachments/assets/e9b1a475-3cb4-4fb9-aa69-09f48da8785e)
+| Mode | Method |
+|---|---|
+| Popularity | Blends a vote-count-adjusted TMDB rating with popularity and the current CineMeta trending order. |
+| Content | Cosine similarity in a 96-dimensional latent semantic analysis space trained on TF-IDF title, plot, keywords, genres, cast and director. Movie seeds and plot prompts share this space. Onboarding captures preferred genres and cast. Previously saved language preferences are also supported. |
+| User collaborative | Up to 30 cosine-nearest MovieLens rating profiles contribute a weighted average, regularized toward each film's mean. |
+| Item collaborative | Cosine similarity between the audience vectors for movies rated four stars or higher. |
+| Matrix factorization | Truncated SVD of baseline-centered ratings. Ridge regression folds a new user's ratings into the learned factors. |
+| Neural | A tanh denoising autoencoder reconstructs masked observed ratings. |
+| Hybrid | Weighted blend of personalized content, catalog popularity, and user-neighbor scores when available. The page identifies a popularity fallback. |
 
-### Restrictions and validations on the sign-up page, sign-in page, forgot password functionality, OTP validation page, and reset password page
-* All fields not filled
-* Email account already registered (sign-up), Email account not registered (sign-in)
-* Incorrect password, OTP incorrect
-* Email address not entered, OTP not entered, new password not entered
+**Evaluation** reports the neural model's held-out results. Each user's latest 20% of linked ratings is reserved before training. RMSE and MAE use all held-out ratings. Ranking metrics average over users with at least one relevant held-out movie (4 stars or higher). Precision, recall, MAP, NDCG and semantic diversity are calculated at 10. The page shows coverage of both the collaborative candidate set and the entire catalog. Serving models are refitted after measurement.
 
-![6 - validations](https://github.com/user-attachments/assets/cae4b0dc-3f75-4d8f-8cda-b3db2b133664)
+## Data sources and refresh
 
-### Choices Page
-* Page for choosing preferred genres and casts used for recommending movies
+The curated catalog includes the original TMDB 5K IDs, the highest-voted eligible films in a public TMDB/IMDb metadata snapshot, a recent-release selection, and TMDB-ID-linked movies from the CineMeta trending feed. Provider availability and metadata coverage differ by region and movie. The retrieval date describes the snapshot; individual source fields have their own update schedules.
 
-![choices](https://github.com/user-attachments/assets/0b8bf436-d712-407c-b3cf-8a007e4a8b29)
+Sources: [metadata snapshot](https://huggingface.co/datasets/Joohnnn/TMDB-IMDB-Movies-Dataset), [CineMeta feed](https://v3-cinemeta.strem.io/catalog/movie/top.json), [MovieLens latest-small](https://grouplens.org/datasets/movielens/latest/), and [TMDB provider endpoint](https://developer.themoviedb.org/reference/movie-watch-providers). MovieLens ratings are historical audience data. See the included `licenses/MovieLens-README.txt` for terms and attribution.
 
-### Recommendations page
-* This page shows recommended movies based on genres and casts chosen by the user.
-* It also displays the most popular movies based on different genres and years.
+To download a new snapshot and retrain all models:
 
-![16 - recommendations](https://github.com/user-attachments/assets/c1e4006f-2256-4685-969c-993ed0579c00)
+```powershell
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+.venv\Scripts\python.exe refresh_catalog.py "$env:TEMP\movify-sources" --download
+```
 
-### Movie Page
-* This page shows details and a trailer of the movie selected by the user.
-* It also recommends similar movies to the user based on the selected movie.
+This prepares a complete release under `model/data/versions/` and switches the active pointer only after training succeeds. Restart Flask to load it. Each release includes its source refresh date, version, metrics, and experiment record. The initial release is bundled in `model/data/`. The original notebooks and count-vector artifacts document the earlier prototype.
 
-![18 - movie](https://github.com/user-attachments/assets/6bc34d43-a3e1-4232-a902-187b49148737)
+## API and activity data
 
-### Watch Movie Page
-* This page is to watch the movie selected.
+- `GET /api/titles?q=incepton` returns title suggestions and stable TMDB IDs.
+- `GET /api/recommendations?mode=hybrid&seed=19995&seed=27205&k=5&diversity=30` returns scored, explained picks and the serving model version. Add `prompt` for plot-text input. Authenticated requests also use the current user's history.
+- Signed-in movie views, ratings, watchlist changes, dismissals and watched changes are recorded with the model version in the private SQLite `activity` table. Refresh training uses public MovieLens data; private activity stays local.
 
-![19 - watch](https://github.com/user-attachments/assets/4d5cfd32-2345-48c6-b8be-f8cc500fb9cd)
+## Tests
 
+```powershell
+.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
 
-## Tech Stack and Software used
-1. `Frontend`: HTML5, CSS3, JavaScript, BootStrap, jQuery
-2. `Backend`: Python flask
-3. `Database`: PostgreSQL, SQLite3
-4. `ML model`: Jupyter Notebook
-5. `IDE`: PyCharm
-6. `Version Control`: Git
-7. `Deployment`: Render
+## Cleanup guide
 
-You can also see the list of dependencies in the [requirements.txt](/requirements.txt) file.
+| Files | What uses them |
+|---|---|
+| `__pycache__/`, `.ruff_cache/`, notebook checkpoints | Generated caches. Safe to delete. |
+| `.venv/` | Re-creatable local Python environment. Removing it requires reinstalling requirements before the next local run. |
+| `model/data/vectors.ann`, the `choice.sqlite` and `popular.sqlite` copies under both model folders | Earlier recommendation implementation. Safe to remove for the current web app, tests and refresh workflow. |
+| `annoySearch.py`, both original notebooks, `model/*.sqlite`, pickle files and the two original TMDB 5K CSVs | Historical experiments or their inputs. Archive together if you want to reproduce the original college prototype. |
+| Original PDFs and DOCX files under `documents/` | College submission material. Excluded from Git and retained locally. Keep `MovieLens-README.txt` with the release for attribution and dataset terms. |
+| `model/data/recommendation-vectors.npz` | The legacy-vector regression test still reads it. Keep it when running the current tests. |
+| `model/data/experiments.jsonl` | Training history. Keep for experiment records. |
+| `instance/movify.sqlite`, `model/data/users.sqlite` | Private current and legacy accounts. Back up privately before any removal. |
 
-
-## Libraries and Toolkits used
-`Python`: NumPy, Pandas, ast (Abstract Syntax Trees), pickle
-
-`ML`: ntlk (Natural Language Toolkit), sklearn (scikit-learn)
-
-`SQLite`: sqlite3, SQLAlchemy
-
-
-## Recommendation Algorithm
-For recommendations of similar movies, a content-based recommendation system. For recommendation, the system takes into account movie titles, genres, starring cast, keywords, overview, and the director. I have implemented the Cosine Algorithm after the vectorization of movies. 
-It is achieved by using the Annoy (Approximate Nearest Neighbors) mechanism. Resource for Annoy: https://github.com/spotify/annoy
-
-
-## Deployment
-For Deployment, I have used `Render` as a platform.
-A deployed version can be checked here: [Movify](https://movify-ufed.onrender.com)
-
-
-## Installation/Environment Setup
-1. Clone this repository in your local system.
-* Open the terminal in a new folder and enter the command given below.
-   <!-- ```
-   git clone https://github.com/DEV7879/Movify.git
-   ``` -->
-   ```
-   git clone https://github.com/DEV7879/Movify.git
-   ```
-
-2. Make sure that Python is installed and updated in your machine.
-
-3. Install dependencies.
-* Open the terminal in the cloned folder and enter the command given below.
-   ```
-   pip3 install -r requirements.txt
-   ```
-  
-4. Run the project.
-* While you are still inside the cloned folder, write the following command in the terminal to run the website locally. 
-   ```
-   python app.py
-   ```
-   
-5. If everything is done in order, the app will be running at "http://127.0.0.1:5000"
-
-
-## CD Setup
-For continuous deployment, Render is used. Any changes pushed to the main branch will be automatically deployed. 
-
-
-## Future Scope
-* `Like/Dislike`: The option to like or dislike a movie adds the movie to the user's like/dislike list. As of now, I am just accumulating the data. This can be further extended by using the like/dislike list to recommend movies to the user.
-
-* `Watch Movie`: The watch movie option currently displays the same movie intro for all the movies. In the future, it can be customized according to the movie selected.
-
-* `Collaborative Filtering`: The model currently uses a content-based recommendation system. It can be converted into a hybrid system by adding a collaborative filtering mechanism.
-
-<hr>
-Thank you ❤️
+Keep `model/data/movies.sqlite`, `catalog-extra.json.gz`, `discovery-model.npz`, and `evaluation.json` for the bundled service. The similarly named `model/movies.sqlite` belongs to the older pipeline.

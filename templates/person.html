@@ -1,0 +1,2 @@
+﻿{% extends 'base.html' %}{% from '_movie_card.html' import movie_card %}
+{% block content %}<h1>{{ name }}</h1><p class="meta">Filmography in the catalog · {{ movies|length }} movies</p><div class="movie-grid">{% for m in movies %}{{ movie_card(m) }}{% endfor %}</div>{% endblock %}

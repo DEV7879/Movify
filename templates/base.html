@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Movify{% endblock %}</title>
+  <link rel="icon" href="{{ url_for('static', filename='images/logo.png') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+  <script defer src="{{ url_for('static', filename='js/script.js') }}"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <nav class="shell nav" aria-label="Main navigation">
+      <a class="wordmark" href="{{ url_for('index') }}"><img src="{{ url_for('static', filename='images/logo.png') }}" alt="Movify" width="100" height="32"></a>
+      <div class="nav-links">
+        <a href="{{ url_for('discover') }}"{% if request.endpoint == 'discover' %} aria-current="page"{% endif %}>Discover</a>
+        {% if g.user %}
+          <a href="{{ url_for('recommendations') }}"{% if request.endpoint == 'recommendations' %} aria-current="page"{% endif %}>For You</a>
+          <a href="{{ url_for('library') }}"{% if request.endpoint == 'library' %} aria-current="page"{% endif %}>My Library</a>
+        {% endif %}
+      </div>
+      <a href="{{ url_for('evaluation') }}">Evaluation</a>
+      <div class="nav-actions">
+        {% if g.user %}
+          <form method="post" action="{{ url_for('auth.logout') }}">
+            <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+            <button class="button subtle small" type="submit">Sign out</button>
+          </form>
+        {% else %}
+          <a class="button subtle small" href="{{ url_for('auth.signin') }}">Sign in</a>
+        {% endif %}
+      </div>
+    </nav>
+  </header>
+  <main id="main" class="shell main">
+    {% for message in get_flashed_messages() %}
+      <p class="notice" role="status">{{ message }}</p>
+    {% endfor %}
+    {% block content %}{% endblock %}
+  </main>
+  <footer class="site-footer"><div class="shell footer-inner"><span>Movify</span><span>TMDB · CineMeta · MovieLens</span></div></footer>
+</body>
+</html>

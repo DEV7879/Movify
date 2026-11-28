@@ -1,0 +1,40 @@
+{% extends 'base.html' %}
+{% from '_movie_card.html' import movie_card %}
+{% block title %}Discover · Movify{% endblock %}
+{% block content %}
+<div class="page-heading"><h1>Discover</h1><p>Search the catalog or narrow your results by genre, release year, or mood.</p></div>
+<form method="get" action="{{ url_for('discover') }}" class="filters">
+  <label>Title, cast, or director<input type="search" data-titles name="q" value="{{ q }}" maxlength="120" placeholder="Search movies"></label>
+  <label>Genre<select name="genre">
+    <option value="">All genres</option>
+    {% for option in catalog.genres %}<option {% if option == genre %}selected{% endif %}>{{ option }}</option>{% endfor %}
+  </select></label>
+  <label>Year<select name="year">
+    <option value="">All years</option>
+    {% for option in catalog.years %}<option {% if option == year %}selected{% endif %}>{{ option }}</option>{% endfor %}
+  </select></label>
+  <label>Mood<select name="mood">
+    <option value="">Any mood</option>
+    {% for key, option in moods.items() %}<option value="{{ key }}" {% if key == mood %}selected{% endif %}>{{ option[0] }}</option>{% endfor %}
+  </select></label>
+  <details class="advanced-filters" {% if exclude or decade or language or country or length or sort or request.args.get('min_votes') or request.args.get('min_rating') or request.args.get('min_imdb') %}open{% endif %}><summary>More filters and sorting</summary><div class="controls">
+  {% for label,name,options,selected in [('Exclude genre','exclude',catalog.genres,exclude),('Decade','decade',range(1920,2030,10),decade),('Language','language',catalog.languages,language),('Country','country',catalog.countries,country),('Runtime','length',['short','medium','long'],length),('Sort by','sort',['popularity','rating','title','newest'],sort)] %}
+  <label>{{ label }}<select name="{{ name }}"><option value="">Any</option>{% for opt in options %}<option value="{{ opt }}" {% if opt|string ==selected %}selected{% endif %}>{{ opt|language_name if name=='language' else {'short':'Under 90 min','medium':'90-149 min','long':'150+ min'}.get(opt,opt) }}</option>{% endfor %}</select></label>{% endfor %}
+  {% for name,label,max,step in [('min_rating','Minimum TMDB rating',10,0.1),('min_imdb','Minimum IMDb rating',10,0.1),('min_votes','Minimum TMDB votes',10000000,1)] %}<label>{{ label }}<input type="number" name="{{ name }}" min="0" max="{{ max }}" step="{{ step }}" value="{{ request.args.get(name,'') }}"></label>{% endfor %}
+  </div></details>
+  <button type="submit" class="button primary">Search</button>
+  {% if request.args %}<a class="button subtle" href="{{ url_for('discover') }}">Clear</a>{% endif %}
+</form>
+{% if movies %}
+  <div class="movie-grid">{% for movie in movies %}{{ movie_card(movie) }}{% endfor %}</div>
+{% else %}
+  <p class="empty">No movies match your search. Try another title or clear a filter.</p>
+{% endif %}
+{% if page > 1 or has_next %}
+  <nav class="pagination" aria-label="Discover pages">
+    {% if page > 1 %}<a class="button subtle" href="{{ url_for('discover', page=page-1, **paging) }}">Previous</a>{% endif %}
+    <span>Page {{ page }}</span>
+    {% if has_next %}<a class="button subtle" href="{{ url_for('discover', page=page+1, **paging) }}">Next</a>{% endif %}
+  </nav>
+{% endif %}
+{% endblock %}

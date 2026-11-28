@@ -1,365 +1,468 @@
-from utilityFunctions import *
-from SqlQuery import *
-from flask import Flask, redirect, render_template, request, jsonify, url_for, session
-import operator
-from annoy import AnnoyIndex
-from flask_mail import Mail, Message
-from random import randint
-from flask_cors import CORS, cross_origin
+"""Movify web application."""
 
-app = Flask(__name__)
-app.secret_key = "secret key"
-CORS(app, support_credentials=True)
+from contextlib import closing
+from datetime import timedelta
+from functools import wraps
+import hmac
+import json
+import os
+from pathlib import Path
+import secrets
 
+from flask import Flask, abort, flash, g, jsonify, redirect, render_template, request, session, url_for
 
-# Flask mail configuration
-app.config['MAIL_SERVER'] = 'smtp.gmail.com'
-app.config['MAIL_PORT'] = 465
-app.config['MAIL_USERNAME'] = "devendrabishnoi881@gmail.com"
-app.config['MAIL_PASSWORD'] = "zvzzizvhhifgyjjs"
-app.config['MAIL_USE_TLS'] = False
-app.config['MAIL_USE_SSL'] = True
-mail = Mail(app)
+from auth import auth, import_legacy_users, reset_digest
+from discovery import Engine, MODES
+from movie_media import movie_media
+from web_filters import bounded, search_catalog
+import re
+from db import close_db, connect, get_db, initialize
+from utilityFunctions import MOODS, Catalog
 
-
-# fetch movies data
-conn = db_connection("movies")
-cursor = conn.cursor()
-cursor.execute(FETCH_ALL_MOVIES)
-movies_result = cursor.fetchall()
-conn.close()
+ROOT = Path(__file__).resolve().parent
 
 
-# Home page
-@app.route('/')
-def index():
-    return render_template("index.html")
+def login_required(view):
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if g.user is None:
+            return redirect(url_for("auth.signin"))
+        return view(*args, **kwargs)
+
+    return wrapped
 
 
-# Signup page
-signup_email = ""
-signup_password = ""
-signup_mobile = ""
-@app.route('/signup', methods=['GET','POST'])
-def signup():
-    global signup_email
-    global signup_password
-    global signup_mobile
-    response = render_template("signup.html")
-
-    if request.method == 'POST':
-        conn = db_connection("users")
-        cursor = conn.cursor()
-
-        signup_email = request.form["email"]
-        signup_mobile = request.form["mobile"]
-        signup_password = request.form["password"]
-
-        sql_query = "Select email from users where email= '"+signup_email+"'"
-        cursor.execute(sql_query)
-        results = cursor.fetchall()
-        conn.close()
-
-        if len(results) != 0:
-            response = "This email is already registered. <br> Please sign-in."
-        else:
-            session["user"] = signup_email
-            session["choices"] = 0
-            response = "choices"
-    return response
+def csrf_token():
+    if "csrf_token" not in session:
+        session["csrf_token"] = secrets.token_urlsafe(32)
+    return session["csrf_token"]
 
 
-# Signin page
-signin_email = ""
-@app.route('/signin', methods=['GET','POST'])
-def signin():
-    global signin_email
-    response = render_template("signin.html")
+def create_app(config=None):
+    app = Flask(__name__)
+    smtp_ssl = os.environ.get("MOVIFY_SMTP_SSL", "1") == "1"
+    app.config.from_mapping(
+        DATABASE=Path(os.environ.get("MOVIFY_DATABASE", Path(app.instance_path) / "movify.sqlite")),
+        DATA_PATH=ROOT / "model/data",
+        SECRET_KEY=os.environ.get("MOVIFY_SECRET_KEY"),
+        SESSION_COOKIE_HTTPONLY=True,
+        SESSION_COOKIE_SAMESITE="Lax",
+        SESSION_COOKIE_SECURE=os.environ.get("MOVIFY_HTTPS", "0") == "1",
+        PERMANENT_SESSION_LIFETIME=timedelta(days=7),
+        MAX_CONTENT_LENGTH=32 * 1024,
+        SMTP_HOST=os.environ.get("MOVIFY_SMTP_HOST", ""),
+        SMTP_PORT=int(os.environ.get("MOVIFY_SMTP_PORT", 465 if smtp_ssl else 587)),
+        SMTP_SSL=smtp_ssl,
+        SMTP_USER=os.environ.get("MOVIFY_SMTP_USER", ""),
+        SMTP_PASSWORD=os.environ.get("MOVIFY_SMTP_PASSWORD", ""),
+        MAIL_FROM=os.environ.get("MOVIFY_MAIL_FROM", ""),
+    )
+    if config:
+        app.config.update(config)
+    if app.config["SESSION_COOKIE_SECURE"] and not app.secret_key:
+        raise RuntimeError("Set MOVIFY_SECRET_KEY for a hosted HTTPS deployment")
+    initialize(app.config["DATABASE"])
+    if not app.secret_key:
+        with closing(connect(app.config["DATABASE"])) as conn, conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO settings (name, value) VALUES ('dev_secret', ?)",
+                (secrets.token_urlsafe(48),),
+            )
+            app.secret_key = conn.execute("SELECT value FROM settings WHERE name = 'dev_secret'").fetchone()[
+                0
+            ]
 
-    if request.method == 'POST':
-        conn = db_connection("users")
-        cursor = conn.cursor()
+    catalog = Catalog(app.config["DATA_PATH"])
+    app.extensions["catalog"] = catalog
+    engine = Engine(catalog)
+    app.extensions["engine"] = engine
+    app.teardown_appcontext(close_db)
+    app.register_blueprint(auth)
+    app.cli.add_command(import_legacy_users)
+    app.jinja_env.globals["csrf_token"] = csrf_token
+    languages = {
+        "en": "English",
+        "hi": "Hindi",
+        "ko": "Korean",
+        "ta": "Tamil",
+        "te": "Telugu",
+        "ml": "Malayalam",
+        "kn": "Kannada",
+        "fr": "French",
+        "es": "Spanish",
+        "de": "German",
+        "ja": "Japanese",
+        "it": "Italian",
+        "zh": "Chinese",
+        "bn": "Bengali",
+        "ru": "Russian",
+        "mr": "Marathi",
+        "pa": "Punjabi",
+        "pt": "Portuguese",
+        "ar": "Arabic",
+    }
+    app.add_template_filter(lambda code: languages.get(code, code or "Unknown language"), "language_name")
 
-        signin_email = request.form["email"]
-        password = request.form["password"]
+    @app.before_request
+    def verify_csrf():
+        if request.method == "POST":
+            expected = session.get("csrf_token", "")
+            supplied = request.form.get("_csrf", "")
+            if not expected or not supplied.isascii() or not hmac.compare_digest(expected, supplied):
+                abort(400, "This form expired. Reload the page and try again.")
 
-        sql_query = "Select email, password from users where email= '"+signin_email+"'"
-        cursor.execute(sql_query)
-        results = cursor.fetchall()
-        conn.close()
+    @app.after_request
+    def browser_protection(response):
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; img-src 'self' https:; frame-src https://www.youtube-nocookie.com; "
+            "frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+        )
+        if app.config["SESSION_COOKIE_SECURE"]:
+            response.headers["Strict-Transport-Security"] = "max-age=31536000"
+        if not request.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
 
-        if len(results) == 0:
-            response = "This email is not registered. <br> Please sign-up first."
-        elif password != results[0][1]:
-                response = "Incorrect Password."
-        elif password == results[0][1]:
-            session["user"] = signin_email
-            session["choices"] = 1
-            response = "recommendations"
+    @app.errorhandler(400)
+    @app.errorhandler(404)
+    @app.errorhandler(413)
+    def request_error(error):
+        return render_template("error.html", code=error.code, message=error.description), error.code
 
-    return response
+    def find_movie(movie_id):
+        movie = catalog.movies.get(movie_id)
+        if movie is None:
+            abort(404, "That movie is missing from the catalog.")
+        return movie
 
+    def current_library():
+        return (
+            get_db()
+            .execute(
+                "SELECT * FROM library WHERE user_id = ? ORDER BY updated_at DESC, movie_id",
+                (g.user["id"],),
+            )
+            .fetchall()
+        )
 
-# Choices page
-@app.route('/choices', methods=['GET','POST'])
-def choices():
-    global signup_email
-    global movies_result
-    if "user" in session:
-        if "choices" in session and session["choices"] == 1:
+    @app.get("/")
+    def index():
+        return render_template(
+            "index.html",
+            featured=sorted((m for m in catalog.movies.values() if m.trend), key=lambda m: m.trend)[:12],
+            refreshed=catalog.refreshed,
+        )
+
+    @app.route("/choices", methods=["GET", "POST"])
+    @login_required
+    def choices():
+        selected_genres = json.loads(g.user["genres"])
+        selected_cast = json.loads(g.user["cast"])
+        selected_languages = json.loads(g.user["languages"])
+        if request.method == "POST":
+            selected_genres = list(dict.fromkeys(request.form.getlist("genres")))
+            selected_cast = list(dict.fromkeys(request.form.getlist("cast")))
+            if (
+                len(selected_genres) > 3
+                or len(selected_cast) > 5
+                or len(selected_languages) > 5
+                or set(selected_languages) - set(catalog.languages)
+                or set(selected_genres) - set(catalog.genres)
+                or set(selected_cast) - set(catalog.cast)
+            ):
+                return render_template(
+                    "choices.html",
+                    catalog=catalog,
+                    selected_genres=selected_genres,
+                    selected_cast=selected_cast,
+                    selected_languages=selected_languages,
+                    error="Choose up to three genres and five cast members.",
+                ), 400
+            db = get_db()
+            with db:
+                db.execute(
+                    "UPDATE users SET genres = ?, cast = ?, languages = ? WHERE id = ?",
+                    (
+                        json.dumps(selected_genres),
+                        json.dumps(selected_cast),
+                        json.dumps(selected_languages),
+                        g.user["id"],
+                    ),
+                )
+            flash("Preferences saved.")
             return redirect(url_for("recommendations"))
-        else:
-            genre_names = []
-            cast_dict = {}
-            for row in movies_result:
-                mov_gen = list(row[5].split("$"))
-                for gen in mov_gen:
-                    if gen not in genre_names and gen != '':
-                        genre_names.append(gen)
+        nonce = session.pop("new_key_nonce", None)
+        return render_template(
+            "choices.html",
+            catalog=catalog,
+            selected_genres=selected_genres,
+            selected_languages=selected_languages,
+            selected_cast=selected_cast,
+            key=reset_digest(nonce, "recovery")[:32] if nonce else None,
+        )
 
-                mov_cast = list(row[7].split("$"))
-                for cast in mov_cast:
-                    if cast in cast_dict and cast != '':
-                        cast_dict[cast] = (cast_dict[cast] + 1)
-                    else:
-                        cast_dict[cast] = 0
+    def ranked():
+        args = request.args
+        mode = args.get("mode", "hybrid")
+        k = bounded(args, "k", 10, 1, 20)
+        diversity = bounded(args, "diversity", 0, 0, 100)
+        if mode not in MODES:
+            abort(400, "Choose a listed recommendation algorithm.")
+        seeds = []
+        for raw in args.getlist("seed"):
+            raw = raw.strip()
+            if not raw:
+                continue
+            if len(raw) > 180:
+                abort(400, "Favorite title is too long.")
+            match = re.search(r"\[(\d+)\]$", raw)
+            if match or raw.isdecimal():
+                mid = int(match[1] if match else raw)
+            else:
+                matches = [m.id for m in catalog.movies.values() if m.title.casefold() == raw.casefold()]
+                if len(matches) != 1:
+                    abort(400, "Select a favorite from the title suggestions.")
+                mid = matches[0]
+            if mid not in catalog.movies:
+                abort(400, "Unknown favorite.")
+            if mid not in seeds:
+                seeds.append(mid)
+        if len(seeds) > 5:
+            abort(400, "Choose up to five favorites.")
+        history = current_library() if g.user else []
+        prefs = [json.loads(g.user[key]) if g.user else [] for key in ("genres", "cast", "languages")]
+        prompt = args.get("prompt", "").strip()[:400]
+        picks, fallback = engine.recommend(mode, k, diversity, seeds, prompt, history, *prefs)
+        return picks, dict(
+            mode=mode,
+            k=k,
+            diversity=diversity,
+            seeds=[catalog.movies[i] for i in seeds],
+            prompt=prompt,
+            fallback=fallback,
+            history=history,
+        )
 
-            cast_dict = dict(sorted(cast_dict.items(), key=operator.itemgetter(1), reverse=True))
-            cast_names = []
-            counter = 0
-            for key in cast_dict:
-                if counter < 25:
-                    cast_names.append(key)
-                    counter += 1
-                else:
-                    break
+    @app.get("/api/recommendations")
+    def api_recommendations():
+        picks, params = ranked()
+        return jsonify(
+            version=engine.report["version"],
+            mode=params["mode"],
+            fallback=params["fallback"],
+            movies=[
+                dict(id=r["movie"].id, title=r["movie"].title, score=r["score"], reason=r["reason"])
+                for r in picks
+            ],
+        )
 
-            return render_template("choices.html", genre_names=genre_names, cast_names=cast_names)
-    else:
-        print("Session not found")
-        return redirect(url_for("signup"))
+    @app.get("/api/titles")
+    def autocomplete():
+        return jsonify(
+            [
+                dict(id=m.id, title=m.title, year=m.year)
+                for m in catalog.suggest(request.args.get("q", "")[:120])
+            ]
+        )
 
+    @app.get("/evaluation")
+    def evaluation():
+        return render_template("evaluation.html", report=engine.report, total=len(catalog.movies))
 
-movie_names = []
-for row in movies_result:
-    movie_names.append(row[2])
+    @app.get("/recommendations")
+    @login_required
+    def recommendations():
+        picks, params = ranked()
+        history = params["history"]
+        blocked = {r["movie_id"] for r in history if r["watched"] or r["rating"] or r["dismissed"]}
+        anchor = next(
+            (
+                catalog.movies[r["movie_id"]]
+                for r in history
+                if r["watched"] and not r["dismissed"] and r["movie_id"] in engine.positions
+            ),
+            None,
+        )
+        related = [m for m, _ in engine.similar(anchor.id, 40) if m.id not in blocked][:6] if anchor else []
+        gems = sorted(
+            (
+                m
+                for m in catalog.movies.values()
+                if 50 <= m.votes <= 500 and m.rating >= 7 and m.id not in blocked
+            ),
+            key=lambda m: (-m.rating, -m.votes),
+        )[:6]
+        return render_template(
+            "recommendations.html",
+            picks=picks,
+            modes=MODES,
+            anchor=anchor,
+            related=related,
+            gems=gems,
+            **params,
+        )
 
+    @app.get("/discover")
+    def discover():
+        matches, q, filters = search_catalog(catalog, request.args)
+        page = bounded(request.args, "page", 1, 1, 10000)
+        start = (page - 1) * 24
+        paging = request.args.to_dict()
+        paging.pop("page", None)
+        return render_template(
+            "discover.html",
+            movies=matches[start : start + 24],
+            q=q,
+            catalog=catalog,
+            page=page,
+            has_next=len(matches) > start + 24,
+            paging=paging,
+            moods=MOODS,
+            **filters,
+        )
 
-@app.route('/getByGenre', methods=['GET','POST'])
-def getByGenre():
-    genre = request.form["genre"]
-    genre_movies, genre_posters = byGenre(genre, movies_result)
-    response = jsonify(
-        {"genre_movies": genre_movies}, {"genre_posters": genre_posters}
-    )
-    return response
+    @app.get("/person/<path:name>")
+    def person(name):
+        films = [m for m in catalog.popular if name in m.cast or name in m.director.split(", ")]
+        if not films:
+            abort(404)
+        return render_template("person.html", name=name, movies=films)
 
+    @app.get("/getByGenre")
+    @app.get("/getByYear")
+    def filter_movies():
+        key = "genre" if request.path.endswith("Genre") else "year"
+        value = request.args.get(key, "")
+        allowed = catalog.genres if key == "genre" else catalog.years
+        if value not in allowed:
+            return jsonify(error=f"Choose a valid {key}."), 400
+        movies = catalog.browse(**{key: value}, limit=6)
+        return jsonify(
+            movies=[
+                {
+                    "id": item.id,
+                    "title": item.title,
+                    "poster": item.poster,
+                    "url": url_for("movie", movie_id=item.id),
+                }
+                for item in movies
+            ]
+        )
 
-@app.route('/getByYear', methods=['GET','POST'])
-def getByYear():
-    year = request.form["year"]
-    year_movies, year_posters = byYear(year, movies_result)
-    response = jsonify(
-        {"year_movies": year_movies}, {"year_posters": year_posters}
-    )
-    return response
+    @app.get("/movie/id/<int:movie_id>")
+    def movie(movie_id):
+        item = find_movie(movie_id)
+        state = (
+            get_db()
+            .execute("SELECT * FROM library WHERE user_id = ? AND movie_id = ?", (g.user["id"], movie_id))
+            .fetchone()
+            if g.user
+            else None
+        )
+        if g.user:
+            db = get_db()
+            with db:
+                db.execute(
+                    "INSERT INTO activity (user_id,movie_id,event,model) VALUES (?,?,'view',?)",
+                    (g.user["id"], movie_id, engine.report["version"]),
+                )
+        region = request.args.get("region", "IN").upper()
+        if not re.fullmatch("[A-Z]{2}", region):
+            abort(400, "Use a two-letter region.")
+        excluded = (
+            {r["movie_id"] for r in current_library() if r["watched"] or r["rating"] or r["dismissed"]}
+            if g.user
+            else set()
+        )
+        related = [
+            (m, similarity)
+            for m, similarity in engine.similar(item.id, min(100, 6 + len(excluded)))
+            if m.id not in excluded and m.id != item.id
+        ][:6]
+        return render_template(
+            "movie.html",
+            movie=item,
+            related=related,
+            state=state,
+            media=movie_media(item.id, region),
+            region=region,
+        )
 
+    @app.get("/watch/id/<int:movie_id>")
+    def watch(movie_id):
+        region = request.args.get("region", "IN").upper()
+        if not re.fullmatch("[A-Z]{2}", region):
+            abort(400, "Use a two-letter region.")
+        return render_template(
+            "watch.html", movie=find_movie(movie_id), region=region, media=movie_media(movie_id, region)
+        )
 
-# Recommendations page
-@app.route('/recommendations', methods=['GET', 'POST'])
-def recommendations():
-    global signin_email
-    global signup_email
+    @app.get("/movie/<path:title>")
+    @app.get("/watch/<path:title>")
+    def legacy_movie(title):
+        title = title.casefold()
+        matches = [item for item in catalog.movies.values() if item.title.casefold() == title]
+        if not matches:
+            abort(404, "That movie is missing from the catalog.")
+        if len(matches) > 1:
+            return redirect(url_for("discover", q=matches[0].title))
+        endpoint = "watch" if request.path.startswith("/watch/") else "movie"
+        return redirect(url_for(endpoint, movie_id=matches[0].id), code=301)
 
-    if "user" in session:
-        conn = db_connection("users")
-        cursor = conn.cursor()
-        selected_genres = []
-        selected_cast = []
+    @app.get("/library")
+    @login_required
+    def library():
+        tab = request.args.get("tab", "watchlist")
+        filters = {"watchlist": "saved", "watched": "watched", "rated": "rating", "dismissed": "dismissed"}
+        if tab not in filters:
+            abort(404)
+        entries = [
+            (catalog.movies[row["movie_id"]], row)
+            for row in current_library()
+            if row[filters[tab]] and row["movie_id"] in catalog.movies
+        ]
+        return render_template("library.html", entries=entries, tab=tab)
 
-        sql_query = " Select selected_genres, selected_cast from users where email= '" + session["user"] + "'"
-        cursor.execute(sql_query)
-        results = cursor.fetchall()
+    @app.post("/library/<int:movie_id>")
+    @login_required
+    def update_library(movie_id):
+        find_movie(movie_id)
+        field = request.form.get("field")
+        value = request.form.get("value", type=int)
+        allowed = {"saved": {0, 1}, "watched": {0, 1}, "dismissed": {0, 1}, "rating": range(11)}
+        if field not in allowed or value not in allowed[field]:
+            abort(400, "That library change is invalid.")
+        db = get_db()
+        with db:
+            db.execute(
+                f"""
+                INSERT INTO library (user_id, movie_id, {field}) VALUES (?, ?, ?)
+                ON CONFLICT (user_id, movie_id) DO UPDATE SET {field} = excluded.{field}, updated_at = unixepoch()
+            """,
+                (g.user["id"], movie_id, None if field == "rating" and value == 0 else value),
+            )
+            if field == "rating" and value:
+                db.execute("UPDATE library SET watched=1 WHERE user_id=? AND movie_id=?", (g.user["id"], movie_id))
+            db.execute(
+                """
+                DELETE FROM library WHERE user_id = ? AND movie_id = ? AND saved = 0 AND watched = 0 AND rating IS NULL AND dismissed=0
+            """,
+                (g.user["id"], movie_id),
+            )
+            db.execute(
+                "INSERT INTO activity (user_id,movie_id,event,value,model) VALUES (?,?,?,?,?)",
+                (g.user["id"], movie_id, field, value, engine.report["version"]),
+            )
+        flash("Library updated.")
+        return redirect(url_for("movie", movie_id=movie_id), code=303)
 
-        # sign-in
-        if len(results) != 0:
-            selected_genres = list(results[0][0].split("$"))
-            selected_cast = list(results[0][1].split("$"))
-
-        # sign-up
-        else:
-            genreList = request.form.getlist('genre-checkbox')
-            castList = request.form.getlist('cast-checkbox')
-            for i in genreList:
-                selected_genres.append(i.replace("-", " "))
-            for i in castList:
-                selected_cast.append(i.replace("-", " "))
-
-            # insert into database on signup
-            sg = ("$".join(selected_genres))
-            sc = ("$".join(selected_cast))
-            global signup_password
-            global signup_mobile
-            cursor.execute(INSERT_USER, (signup_email, signup_password, signup_mobile, sg, sc))
-            conn.commit()
-            print(cursor.lastrowid)
-            conn.close()
-            # session["choices"] = 1
-
-        conn.close()
-        choice_movies = byChoice(selected_genres, selected_cast)
-        choice_idx = []
-        choice_posters = []
-        for mov in choice_movies:
-            for row in movies_result:
-                if row[2] == mov:
-                    movie_idx = row[0]
-                    movie_id = row[1]
-                    break;
-            choice_idx.append(movie_idx)
-            choice_posters.append(fetchBackdrop(movie_id))
-        genre_movies, genre_posters = byGenre("Action", movies_result)
-        year_movies, year_posters = byYear("2016", movies_result)
-
-        return render_template("recommendations.html", movie_names=movie_names, genre_movies=genre_movies, year_movies=year_movies, genre_posters=genre_posters, year_posters=year_posters, choice_idx=choice_idx, movies_result=movies_result, choice_posters=choice_posters)
-    else:
-        print("Session not found")
-        return redirect(url_for("signin"))
-
-
-# Movie page
-@app.route('/movie/<movie_name>')
-def movie(movie_name):
-
-    if "user" in session:
-        def recommend(movie):
-            for row in movies_result:
-                if row[2] == movie:
-                    movie_index = row[0]
-                    break;
-            u = AnnoyIndex(5000, 'angular')
-            u.load('./model/data/vectors.ann')
-            movies_list = (u.get_nns_by_item(movie_index, 7))[1:7]  # returns index of 6 similar movies
-
-            recommended_movies = []
-            movie_posters = []
-            for i in movies_list:
-                rec_movie_id = movies_result[i][1]
-                recommended_movies.append(movies_result[i][2])
-                movie_posters.append(fetchPoster(rec_movie_id, movies_result))
-            return recommended_movies, movie_posters
-
-        selected_movie = movie_name
-        for row in movies_result:
-            if row[2] == selected_movie:
-                movie_idx = row[0]
-                movie_id = row[1]
-                break;
-        recommendations, posters = recommend(selected_movie)
-        trailer_key = fetchTrailer(movie_id, movies_result)
-        movie_poster = fetchPoster(movie_id, movies_result)
-
-        mov_genre = []
-        mov_cast = []
-        for row in movies_result:
-            mg = list(row[5].split("$"))
-            mov_genre.append(mg)
-            mc = list(row[7].split("$"))
-            mov_cast.append(mc)
-
-        return render_template("movie.html", movie_names=movie_names, movies_result=movies_result, movie_idx=movie_idx, recommendations=recommendations, posters=posters, trailer_key=trailer_key, movie_poster=movie_poster, mov_genre=mov_genre, mov_cast=mov_cast)
-    else:
-        print("Session not found")
-        return redirect(url_for("signin"))
-
-
-# Watch page
-@app.route('/watch/<movie_name>')
-def watch(movie_name):
-    if "user" in session:
-        return render_template("watch.html", movie_name=movie_name, movie_names=movie_names)
-    else:
-        print("Session not found")
-        return redirect(url_for("signin"))
-
-
-otp = ""
-# Forgot page
-@app.route('/forgot', methods=['POST', 'GET'])
-def forgot():
-    global signin_email
-    global otp
-
-    response = render_template("forgotPass.html")
-    if request.method == 'POST':
-        conn = db_connection("users")
-        cursor = conn.cursor()
-
-        signin_email = request.form["email"]
-
-        sql_query = "Select email, password from users where email= '"+signin_email+"'"
-        cursor.execute(sql_query)
-        results = cursor.fetchall()
-        conn.close()
-
-        if len(results) == 0:
-            response = "This email is not registered. <br> Please sign-up first."
-        else:
-            response = "forgot"
-
-    if response == "forgot":
-        range_start = 10**(6-1)
-        range_end = (10**6)-1
-        otp = randint(range_start, range_end)
-        message = Message("Movify | OTP for password reset", sender="devendrabishnoi881@gmail.com", recipients=[signin_email])
-        message.body = "OTP: "+str(otp)
-        mail.send(message)
-
-    return response
-
-
-# reset page
-@app.route('/reset', methods=['GET','POST'])
-def reset():
-    global otp
-    response = render_template("reset.html")
-    if request.method == 'POST':
-        num = request.form["otp"]
-        if str(num) == str(otp):
-            response = "valid"
-        else:
-            response = "OTP entered is incorrect"
-
-    return response
-
-
-# change password in database
-@app.route('/change', methods=['GET','POST'])
-def change():
-    global signin_email
-    if request.method == 'POST':
-        newPass = request.form["newPass"]
-        conn = db_connection("users")
-        cursor = conn.cursor()
-        sql_query = "Update users set password = '"+newPass+"' where email = '"+signin_email+"'"
-        cursor.execute(sql_query)
-        conn.commit()
-        conn.close()
-        session["user"] = signin_email
-        session["choices"] = 1
-
-    return "recommendations"
+    return app
 
 
-# Logout
-@app.route('/logout')
-def logout():
-    session.pop("user", None)
-    session.pop("choices", None)
-    return redirect(url_for("index"))
-
+app = create_app()
 
 if __name__ == "__main__":
-    app.run(debug=True)
-
-
+    app.run()

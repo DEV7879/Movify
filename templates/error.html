@@ -1,0 +1,5 @@
+﻿{% extends 'base.html' %}
+{% block title %}{{ code }} · Movify{% endblock %}
+{% block content %}
+<section class="form-panel"><h1>{{ 'Page not found' if code == 404 else 'Request could not be completed' }}</h1><p>{{ message }}</p><a class="button primary" href="{{ url_for('discover') }}">Discover movies</a></section>
+{% endblock %}
